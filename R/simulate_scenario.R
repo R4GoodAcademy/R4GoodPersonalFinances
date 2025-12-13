@@ -1,14 +1,14 @@
 #' Simulate a scenario of household lifetime finances
-#' 
+#'
 #' @description
 #' The function simulates a scenario of household lifetime finances
 #' and returns a `tibble` with nested columns.
 #' By default no Monte Carlo samples are generated, and only
 #' single sample based on portfolio expected returns are returned with
-#' column `sample`=`0`. 
-#' If the additional Monte Carlo samples are generated, they have 
+#' column `sample`=`0`.
+#' If the additional Monte Carlo samples are generated, they have
 #' consecutive IDs starting from 1 in the `sample` column.
-#' 
+#'
 #' @param household An R6 object of class `Household`.
 #' @param portfolio A nested `tibble` of class `Portfolio`.
 #' @param scenario_id A character. ID of the scenario.
@@ -16,27 +16,27 @@
 #' By default, it is the output of [get_current_date()].
 #' @param monte_carlo_samples An integer. Number of Monte Carlo samples.
 #' If `NULL` (default), no Monte Carlo samples are generated.
-#' @param seeds An integer or integer vector. 
-#' If integer vector, it is a vector of random seeds 
+#' @param seeds An integer or integer vector.
+#' If integer vector, it is a vector of random seeds
 #' for the random number generator
 #' used to generate random portfolio returns for each Monte Carlo sample.
 #' If `NULL` (default), random seed is generated automatically.
 #' If a single integer is provided, it is used to generate
 #' a vector of random seeds for each Monte Carlo sample.
-#' @param auto_parallel A logical. If `TRUE`, the function 
+#' @param auto_parallel A logical. If `TRUE`, the function
 #' automatically detects the number of cores and uses parallel processing
-#' to speed up the Monte Carlo simulations. 
+#' to speed up the Monte Carlo simulations.
 #' The results are cached in the folder set by [set_cache()].
 #' @param use_cache A logical. If `TRUE`, the function uses memoised functions
 #' to speed up the simulation. The results are cached in the folder
 #' set by [set_cache()].
 #' @param debug A logical. If `TRUE`, additional information is printed
 #' during the simulation.
-#' @param ... Additional arguments passed to simulation and optimization 
+#' @param ... Additional arguments passed to simulation and optimization
 #' functions. You can pass a list named `opts` as parameter to the optimization
 #' function to select the optimization algorithm and its parameters.
-#' See [nloptr::nloptr()] and [nloptr::nloptr.print.options()] for more information. 
-#' 
+#' See [nloptr::nloptr()] and [nloptr::nloptr.print.options()] for more information.
+#'
 #' @returns A `tibble` with nested columns including:
 #' * `scenario_id` - (character) ID of the scenario
 #' * `sample` - (integer) ID of the Monte Carlo sample
@@ -66,14 +66,14 @@
 #' * `discretionary_spending_utility_weighted` - (double) discretionary spending utility of the household weighted by survival probability and time value discount.
 #' @examplesIf interactive()
 #' older_member <- HouseholdMember$new(
-#'   name       = "older",  
+#'   name       = "older",
 #'   birth_date = "1980-02-15",
 #'   mode       = 80,
 #'   dispersion = 10
-#' )  
+#' )
 #' household <- Household$new()
-#' household$add_member(older_member)  
-#' 
+#' household$add_member(older_member)
+#'
 #' household$expected_income <- list(
 #'   "income" = c(
 #'     "members$older$age <= 65 ~ 7000 * 12"
@@ -84,17 +84,17 @@
 #'     "TRUE ~ 5000 * 12"
 #'   )
 #' )
-#' 
-#' portfolio <- create_portfolio_template() 
+#'
+#' portfolio <- create_portfolio_template()
 #' portfolio$accounts$taxable <- c(10000, 30000)
-#' portfolio <- 
-#'   portfolio |> 
+#' portfolio <-
+#'   portfolio |>
 #'   calc_effective_tax_rate(
-#'     tax_rate_ltcg = 0.20, 
+#'     tax_rate_ltcg = 0.20,
 #'     tax_rate_ordinary_income = 0.40
 #'   )
-#' 
-#' scenario <- 
+#'
+#' scenario <-
 #'   simulate_scenario(
 #'    household = household,
 #'    portfolio = portfolio,
@@ -103,149 +103,159 @@
 #' names(scenario)
 #' @export
 simulate_scenario <- function(
-  household,
-  portfolio,
-  scenario_id         = "default",
-  current_date        = get_current_date(),
-  monte_carlo_samples = NULL,
-  seeds               = NULL,
-  use_cache           = FALSE,
-  auto_parallel       = FALSE,
-  debug               = FALSE,
-  ...
+    household,
+    portfolio,
+    scenario_id = "default",
+    current_date = get_current_date(),
+    monte_carlo_samples = NULL,
+    seeds = NULL,
+    use_cache = FALSE,
+    auto_parallel = FALSE,
+    debug = FALSE,
+    ...
 ) {
-  
   index <- NULL
 
-  if (
-    capabilities("tcltk") && requireNamespace("tcltk", quietly = TRUE) &&
-    (!identical(.Platform$OS.type, "unix") || nzchar(Sys.getenv("DISPLAY")))
-  ) {
-    progress_handler <- progressr::handler_tkprogressbar()
-  } else {
-    progress_handler <- progressr::handler_cli()
-  }
+  # reuse cached progress handler instead of re-checking TCL/TK
 
+  progress_handler <- .get_progress_handler()
   cli::cli_h3("Simulating scenario: {.field {scenario_id}}")
   cli::cli_alert_info("Current date: {.field {current_date}}")
 
-  seeds <- 
-    generate_random_seeds(
-      monte_carlo_samples = monte_carlo_samples, 
-      seeds = seeds
+  # Generate seeds *only if* Monte Carlo is requested
+  # If monte_carlo_samples is NULL, Monte Carlo is disabled, so
+  # no random seeds are generated and the RNG state is not touched.
+
+  if (!is.null(monte_carlo_samples)) {
+    seeds <- generate_random_seeds(
+      monte_carlo_samples = monte_carlo_samples,
+      seeds               = seeds
     )
-  
-  if (auto_parallel) {
+  }
 
-    if (!is.null(monte_carlo_samples)) {
+  if (auto_parallel && !is.null(monte_carlo_samples)) {
+    n_workers <- future::availableCores()
 
-      n_workers <- future::availableCores()
+    old_plan <- future::plan(future::multisession, workers = n_workers)
 
-      old_plan <- future::plan(future::multisession, workers = n_workers)
+    cli::cli_alert_info(
+      "Auto-parallelization enabled with {.field {n_workers}} workers."
+    )
 
-      cli::cli_alert_info(
-        "Auto-parallelization enabled with {.field {n_workers}} workers."
-      )
-      
-      on.exit(future::plan(old_plan))
-    } 
+    on.exit(future::plan(old_plan))
   }
 
   if (use_cache) {
-
     cli::cli_alert_info("Caching is enabled!")
 
-    memoised_functions       <- .pkg_env$memoised
+    memoised_functions <- .pkg_env$memoised
     simulate_single_scenario <- memoised_functions$simulate_single_scenario
-    
   } else {
-
     cli::cli_alert_warning(cli::col_yellow("Caching is NOT enabled."))
-
   }
 
   cli::cli_alert(
     "Simulating scenario based on expected returns (sample_id == {.field {0}})"
   )
 
-  scenario <- 
-    simulate_single_scenario(
-      household      = household,
-      portfolio      = portfolio,
-      scenario_id    = scenario_id,
-      current_date   = current_date,
-      random_returns = FALSE,
-      seed           = NULL,
-      debug          = debug,
-      ...
-    ) |> 
-      dplyr::mutate(sample = 0L) |> 
-      dplyr::select(
-        scenario_id, 
-        sample, 
-        index,
-        dplyr::everything()
-      )
+  scenario <- simulate_single_scenario(
+    household      = household,
+    portfolio      = portfolio,
+    scenario_id    = scenario_id,
+    current_date   = current_date,
+    random_returns = FALSE,
+    seed           = NULL,
+    debug          = debug,
+    ...
+  )
 
+  # Faster than mutate() — no copy of entire tibble
+  scenario$sample <- 0L
+
+  # avoids early select() if Monte Carlo requested
   if (is.null(monte_carlo_samples)) {
+    # Reorder columns once (much faster than doing multiple select() calls)
+    # (avoids dplyr::select() overhead; "index" remains third due to original order)
+    scenario <- scenario[, c(
+      "scenario_id", "sample",
+      setdiff(names(scenario), c("scenario_id", "sample"))
+    )]
+
     return(scenario)
-  } 
+  }
 
   n_samples <- monte_carlo_samples
 
-  cli::cli_alert(
-    "Simulating {.field {n_samples}} Monte Carlo samples",
-  )
+  cli::cli_alert("Simulating {.field {n_samples}} Monte Carlo samples")
 
-  if (debug) {
-    
-    conditions <- "condition"
-      
-  } else {
-      
-    conditions <- structure("condition", exclude = "message")
-  }
+  # Simplify condition handling while preserving debug behavior
+  conditions <- if (debug) "condition" else structure("condition", exclude = "message")
 
   progressr::with_progress(
     handlers = progress_handler,
-    expr     = {
-
+    expr = {
       progress_bar <- progressr::progressor(steps = n_samples)
-      
-      monte_carlo_samples <- 
-        furrr::future_map(seq_len(n_samples), function(sample_id) {
-          
-          progress_bar(
-            message = glue::glue(
-              "Sample {sample_id} out of {n_samples}"
-            )
-          )
 
-          simulate_single_scenario(
-            household      = household,
-            portfolio      = portfolio,
-            scenario_id    = scenario_id,
-            current_date   = current_date,
-            random_returns = TRUE,
-            seed           = seeds[sample_id],
-            debug          = debug,
-            ...
-          ) |> 
-            dplyr::mutate(sample = as.integer(sample_id))
-        }, 
-        .options = furrr::furrr_options(
-          seed       = NULL,
-          conditions = conditions
+      # Pre-allocate list for results (avoid bind_rows inside loop)
+      monte_carlo_list <-
+        furrr::future_map(
+          seq_len(n_samples),
+          function(sample_id) {
+            # Faster than glue::glue()
+            progress_bar(message = sprintf("Sample %d/%d", sample_id, n_samples))
+
+            result <- simulate_single_scenario(
+              household      = household,
+              portfolio      = portfolio,
+              scenario_id    = scenario_id,
+              current_date   = current_date,
+              random_returns = TRUE,
+              seed           = seeds[sample_id],
+              debug          = debug,
+              ...
+            )
+
+            # Direct assignment is fastest
+            result$sample <- sample_id
+
+            result
+          },
+          .options = furrr::furrr_options(
+            seed       = NULL,
+            conditions = conditions
+          )
         )
-      ) |> 
-          dplyr::bind_rows() 
-  })
-  
-  scenario |> 
-    dplyr::bind_rows(monte_carlo_samples) |> 
-    dplyr::select(
-      scenario_id, 
-      sample, 
-      dplyr::everything()
-    )
+
+      # Bind once at the end (much faster)
+      monte_carlo_samples <- dplyr::bind_rows(monte_carlo_list)
+    }
+  )
+
+  # Final binding with scenario df + single reordering of columns
+
+  final <- dplyr::bind_rows(scenario, monte_carlo_samples)
+
+  final <- final[, c(
+    "scenario_id", "sample",
+    setdiff(names(final), c("scenario_id", "sample"))
+  )]
+
+  final
 }
+
+# Helper: for the progress handler; uses a closure to store `has_tcl`
+# so the check is done only once per session
+.get_progress_handler <- local({
+  has_tcl <- capabilities("tcltk") &&
+    requireNamespace("tcltk", quietly = TRUE) &&
+    (!identical(.Platform$OS.type, "unix") || nzchar(Sys.getenv("DISPLAY")))
+
+  function() {
+    if (has_tcl) {
+      progressr::handler_tkprogressbar()
+    } else {
+      progressr::handler_cli()
+    }
+  }
+})
+
