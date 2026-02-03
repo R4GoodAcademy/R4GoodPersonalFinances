@@ -116,15 +116,9 @@ simulate_scenario <- function(
 ) {
   index <- NULL
 
-  # reuse cached progress handler instead of re-checking TCL/TK
-
   progress_handler <- .get_progress_handler()
   cli::cli_h3("Simulating scenario: {.field {scenario_id}}")
   cli::cli_alert_info("Current date: {.field {current_date}}")
-
-  # Generate seeds *only if* Monte Carlo is requested
-  # If monte_carlo_samples is NULL, Monte Carlo is disabled, so
-  # no random seeds are generated and the RNG state is not touched.
 
   if (!is.null(monte_carlo_samples)) {
     seeds <- generate_random_seeds(
@@ -169,13 +163,10 @@ simulate_scenario <- function(
     ...
   )
 
-  # Faster than mutate() — no copy of entire tibble
   scenario$sample <- 0L
 
-  # avoids early select() if Monte Carlo requested
   if (is.null(monte_carlo_samples)) {
-    # Reorder columns once (much faster than doing multiple select() calls)
-    # (avoids dplyr::select() overhead; "index" remains third due to original order)
+
     scenario <- scenario[, c(
       "scenario_id", "sample",
       setdiff(names(scenario), c("scenario_id", "sample"))
@@ -188,7 +179,6 @@ simulate_scenario <- function(
 
   cli::cli_alert("Simulating {.field {n_samples}} Monte Carlo samples")
 
-  # Simplify condition handling while preserving debug behavior
   conditions <- if (debug) "condition" else structure("condition", exclude = "message")
 
   progressr::with_progress(
@@ -196,12 +186,10 @@ simulate_scenario <- function(
     expr = {
       progress_bar <- progressr::progressor(steps = n_samples)
 
-      # Pre-allocate list for results (avoid bind_rows inside loop)
       monte_carlo_list <-
         furrr::future_map(
           seq_len(n_samples),
           function(sample_id) {
-            # Faster than glue::glue()
             progress_bar(message = sprintf("Sample %d/%d", sample_id, n_samples))
 
             result <- simulate_single_scenario(
@@ -215,7 +203,6 @@ simulate_scenario <- function(
               ...
             )
 
-            # Direct assignment is fastest
             result$sample <- sample_id
 
             result
@@ -226,7 +213,6 @@ simulate_scenario <- function(
           )
         )
 
-      # Bind once at the end (much faster)
       monte_carlo_samples <- dplyr::bind_rows(monte_carlo_list)
     }
   )
