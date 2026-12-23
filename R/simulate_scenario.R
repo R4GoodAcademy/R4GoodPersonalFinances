@@ -118,8 +118,9 @@ simulate_scenario <- function(
   index <- NULL
 
   if (
-    capabilities("tcltk") && requireNamespace("tcltk", quietly = TRUE) &&
-    (!identical(.Platform$OS.type, "unix") || nzchar(Sys.getenv("DISPLAY")))
+    (!identical(.Platform$OS.type, "unix") || nzchar(Sys.getenv("DISPLAY"))) &&
+    capabilities("tcltk") &&
+    requireNamespace("tcltk", quietly = TRUE)
   ) {
     progress_handler <- progressr::handler_tkprogressbar()
   } else {

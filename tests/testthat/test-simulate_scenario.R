@@ -333,3 +333,97 @@ test_that("test discontinuity of discretionary spending and allocation", {
   ); if (interactive()) print(plot)
   vdiffr::expect_doppelganger("plot2", plot)
 })
+
+test_that("simulate_scenario does not load tcltk on headless unix without DISPLAY", {
+
+  older_member <- HouseholdMember$new(
+    name       = "older",
+    birth_date = "1980-02-15",
+    mode       = 80,
+    dispersion = 10
+  )
+
+  household <- Household$new()
+  household$add_member(older_member)
+  household$expected_income <- list(
+    "income_older" = c(
+      "members$older$age >= 44 ~ 100"
+    )
+  )
+  household$expected_spending <- list(
+    "spending1" = c(
+      "TRUE ~ 6000"
+    )
+  )
+
+  portfolio <- generate_test_asset_returns(2)$returns
+
+  unix_platform <- base::.Platform
+  unix_platform$OS.type <- "unix"
+
+  orig_capabilities     <- base::capabilities
+  orig_requireNamespace <- base::requireNamespace
+  orig_handler_cli      <- progressr::handler_cli
+  orig_handler_tk       <- progressr::handler_tkprogressbar
+
+  tcltk_checked <- FALSE
+  cli_used      <- FALSE
+  tk_used       <- FALSE
+
+  withr::local_envvar(DISPLAY = "")
+  local_mocked_bindings(
+    .Platform = unix_platform,
+    capabilities = function(what = NULL, ...) {
+      if (identical(what, "tcltk")) return(TRUE)
+      orig_capabilities(what, ...)
+    },
+    requireNamespace = function(package, ...) {
+      if (identical(package, "tcltk")) {
+        tcltk_checked <<- TRUE
+        return(FALSE)
+      }
+      orig_requireNamespace(package, ...)
+    },
+    .package = "base"
+  )
+  local_mocked_bindings(
+    handler_cli = function(...) {
+      cli_used <<- TRUE
+      orig_handler_cli(...)
+    },
+    handler_tkprogressbar = function(...) {
+      tk_used <<- TRUE
+      orig_handler_tk(...)
+    },
+    .package = "progressr"
+  )
+
+  suppressMessages(
+    simulate_scenario(
+      household    = household,
+      portfolio    = portfolio,
+      current_date = "2020-07-15"
+    )
+  )
+
+  expect_false(tcltk_checked)
+  expect_true(cli_used)
+  expect_false(tk_used)
+
+  withr::local_envvar(DISPLAY = ":0")
+  tcltk_checked <- FALSE
+  cli_used      <- FALSE
+  tk_used       <- FALSE
+
+  suppressMessages(
+    simulate_scenario(
+      household    = household,
+      portfolio    = portfolio,
+      current_date = "2020-07-15"
+    )
+  )
+
+  expect_true(tcltk_checked)
+  expect_true(cli_used)
+  expect_false(tk_used)
+})
